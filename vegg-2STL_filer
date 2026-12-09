@@ -1,0 +1,363 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+  =========                 |
+  \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox
+   \\    /   O peration     |
+    \\  /    A nd           | Web:      www.OpenFOAM.org
+     \\/     M anipulation  |
+\*---------------------------------------------------------------------------*/
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       dictionary;
+    object      snappyHexMeshDict;
+}
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+// Hvilke steg som kjøres. snappyHexMesh jobber i tre trinn på toppen av
+// bakgrunnsnettet fra blockMesh:
+// - castellatedMesh: forfiner celler nær geometrien og fjerner cellene som
+//   ligger inne i overløpet, slik at det blir et "trappetrinns"-nett
+// - snap: flytter knutepunktene på trappetrinnene ut til selve STL-flaten
+// - addLayers: legger tynne celler (grenselag) langs veggene
+castellatedMesh true;
+snap            true;
+addLayers       true;
+
+
+// Geometri. Alle flater og regioner som brukes til forfining eller snapping
+// defineres her. Navnet på hver blokk er det navnet som brukes videre i filen.
+geometry
+{
+    // Selve overløpet. STL-filen leses fra constant/geometry.
+    // Flaten blir et eget patch kalt "weir" i det ferdige nettet.
+    weir
+    {
+        type triSurface;
+        file "weir.stl";
+    }
+
+    // Veggen med kontraksjonen. Blir et eget patch kalt "vegg".
+    vegg
+    {
+        type triSurface;
+        file "vegg_trans.stl";
+    }
+
+    // Boks oppstrøms som dekker området der vannoverflaten forventes å ligge
+    // (z = 0.3 til 0.5). Brukes kun til volumforfining, ikke som vegg.
+    surface
+    {
+        type searchableBox;
+        min ( -2   0   0.3 );
+        max (  0   1   0.5  );
+    }
+
+    // Boks rundt overløpet og kontraksjonen (x = -0.15 til 0.15, z = 0 til 0.5)
+    surfaceAfter
+    {
+        type searchableBox;
+        min (  -0.15   0   0.0  );
+        max (    0.15    1   0.5 );
+    }
+// Boks rundt overløpet og kontraksjonen (x = -0.15 til 0.15, z = 0 til 0.5)
+    boks_vegg
+    {
+        type searchableBox;
+        min (  -0.3   0   0.0  );
+        max (    -0.15    1   0.6 );
+    }
+}
+
+
+// Innstillinger for castellatedMesh-steget
+castellatedMeshControls
+{
+    // Grenser for antall celler
+    // ~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+    // Hvis antall celler på én prosessor blir >= maxLocalCells, balanseres
+    // lasten før videre forfining (bare relevant ved parallellkjøring).
+    maxLocalCells       1000000;
+
+    // Totalt celletak (omtrentlig). Forfiningen stopper med en gang taket
+    // nås, selv om et forfiningsnivå ikke er fullført. Tallet gjelder før
+    // cellene inne i overløpet er fjernet.
+    maxGlobalCells      4000000;
+
+    // Forfiningsløkken stopper når <= minRefinementCells celler er valgt for
+    // forfining. 0 betyr at den fortsetter til det ikke er flere celler igjen.
+    minRefinementCells  0;
+
+    // Hvor stor ubalanse mellom prosessorer som tillates under forfining
+    // (brøkdel av perfekt balanse). 0 = balanser alltid.
+    maxLoadUnbalance    0.10;
+
+    // Antall bufferlag med celler mellom hvert forfiningsnivå.
+    // 1 gir vanlig 2:1-overgang, høyere tall gir mykere overgang men flere
+    // celler. 15 er høyt og gjør at forfinede soner "sprer seg" langt ut.
+    nCellsBetweenLevels 15;
+
+
+    // Eksplisitt forfining langs kanter
+    // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+    // Liste med .eMesh-filer (fra surfaceFeatures) som gir et forfiningsnivå
+    // til alle celler som skjæres av kantene. Tom = ingen kantforfining.
+    features
+    (
+        { file "weir.eMesh";       level 3; }
+        { file "vegg_trans.eMesh"; level 3; }
+    );
+
+
+    // Flatebasert forfining
+    // ~~~~~~~~~~~~~~~~~~~~~
+
+    // To nivåer per flate (min max). Alle celler som skjærer flaten forfines
+    // minst til min-nivået. Celler som ser flere skjæringer med vinkel større
+    // enn resolveFeatureAngle forfines til max-nivået.
+    // Nivå N betyr at cellestørrelsen er blockMesh-cellen delt på 2^N
+    // (nivå 3 = 1/8 av bakgrunnscellen).
+    refinementSurfaces
+    {
+        weir
+        {
+            level (3 3);
+            // Ingen patchInfo oppgitt -> patch-typen blir wall (standard).
+        }
+        vegg
+        {
+            level (3 3);
+            // Ingen patchInfo oppgitt -> patch-typen blir wall (standard).
+        }
+    }
+
+    // Vinkel (grader) som regnes som en skarp kant ved flateforfining
+    resolveFeatureAngle 30;
+
+
+    // Regionbasert forfining
+    // ~~~~~~~~~~~~~~~~~~~~~~
+
+    // Forfiner celler ut fra deres plassering relativt til en geometri.
+    // Tre moduser:
+    // - inside:   alle celler inne i geometrien forfines til gitt nivå
+    // - outside:  alle celler utenfor
+    // - distance: nivå ut fra avstand til flaten (avstander i synkende rekkefølge)
+    refinementRegions
+    {
+        // Vannoverflaten oppstrøms: nivå 2
+        surface
+        {
+            mode  inside;
+            level 2;
+        }
+
+        // Rundt overløpet og kontraksjonen: nivå 3, samme som på flatene
+        surfaceAfter
+        {
+            mode  inside;
+            level 3;
+        }
+	boks_vegg
+        {
+            mode  inside;
+            level 3;
+        }
+    }
+
+
+    // Valg av nett
+    // ~~~~~~~~~~~~
+
+    // Etter forfining beholdes den delen av nettet som henger sammen med
+    // dette punktet. Punktet må ligge i fluidet (vann/luft), IKKE inne i
+    // overløpet, og aldri nøyaktig på en celleflate.
+    locationInMesh (-1.983 0.498 0.316);
+
+    // Om faceZones kan ha frittstående flater eller bare ligge på grensen av
+    // cellZones. Brukes ikke når det ikke finnes faceZones.
+    allowFreeStandingZoneFaces true;
+}
+
+
+// Innstillinger for snap-steget
+snapControls
+{
+    // Antall glattingsiterasjoner av patch-knutepunktene før de kobles til
+    // nærmeste punkt på flaten
+    nSmoothPatch 3;
+
+    // Hvor langt unna (relativt) et knutepunkt kan "trekkes" mot flaten.
+    // Faktisk avstand = tolerance x lokal maksimal kantlengde.
+    tolerance    2.0;
+
+    // Antall relakseringsiterasjoner for forskyvningen av nettet
+    nSolveIter   30;
+
+    // Maks antall snap-relakseringsiterasjoner. Bør stoppe før dette når
+    // nettet er gyldig.
+    nRelaxIter   5;
+
+    // Snapping til skarpe kanter
+    // ~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+    // Antall iterasjoner for snapping til kanter
+    nFeatureSnapIter       10;
+
+    // Finn kanter ved å se på flaten (false = bruk .eMesh-filene i stedet)
+    implicitFeatureSnap    false;
+
+    // Bruk kantene fra castellatedMeshControls::features
+    explicitFeatureSnap    true;
+
+    // Snap også til linjer der to ulike flater møtes (vegg mot overløp)
+    multiRegionFeatureSnap true;
+}
+
+
+// Innstillinger for grenselag
+addLayersControls
+{
+    // Om tykkelsene under er relative til størrelsen på cellen utenfor laget
+    // (true) eller absolutte i meter (false)
+    relativeSizes true;
+
+    // Antall lag per patch (patchnavn, ikke geometrinavn). Regex-uttrykket
+    // treffer alle patcher som begynner med "weir".
+    layers
+    {
+        "(weir).*"
+        {
+            nSurfaceLayers 3;
+        }
+        "(vegg).*"
+        {
+            nSurfaceLayers 2;
+        }
+    }
+
+    // Vekstfaktor mellom lagene (growth ratio). Hvert lag er 1.5 ganger så
+    // tykt som laget innenfor, så det tynneste laget ligger mot veggen.
+    expansionRatio            1.5;
+
+    // Tykkelse på laget lengst fra veggen, relativt til cellen utenfor
+    finalLayerThickness       0.3;
+
+    // Minste tillatte lagtykkelse. Blir laget tynnere enn dette, legges det
+    // ikke til lag der.
+    minThickness              0.1;
+
+    // Der lag ikke kan legges til, utvides området uten lag med nGrow
+    // nabolag. Hjelper konvergens nær skarpe kanter.
+    nGrow                     0;
+
+    // Ved vinkler større enn dette (grader, 0 = flatt, 90 = vinkelrett)
+    // ekstruderes ikke flaten. 180 = legg lag over alle kanter og hjørner.
+    featureAngle              180;
+
+    // Der en flate med lag møter en flate uten lag (bunn, sider), får
+    // punktene gli langs naboflaten når vinkelen er større enn dette.
+    // Da avsluttes lagene med full tykkelse i stedet for å klemmes sammen.
+    slipFeatureAngle          30;
+
+    // Maks antall relakseringsiterasjoner for lagtillegg
+    nRelaxIter                5;
+
+    // Glattingsiterasjoner for flatenormaler
+    nSmoothSurfaceNormals     1;
+
+    // Glattingsiterasjoner for bevegelsesretningen inne i nettet
+    nSmoothNormals            3;
+
+    // Glatting av lagtykkelse over patchene
+    nSmoothThickness          10;
+
+    // Stopp laggenerering på sterkt vridde celler
+    maxFaceThicknessRatio     0.5;
+
+    // Reduser lagtykkelse der forholdet mellom tykkelse og avstand til
+    // "midtaksen" er stort (smale spalter og innvendige hjørner). Lav verdi
+    // klemmer lagene sammen inn mot hjørnet, høyere verdi lar dem beholde
+    // tykkelsen lenger inn.
+    maxThicknessToMedialRatio 0.6;
+
+    // Vinkel brukt for å finne midtaksepunkter
+    minMedianAxisAngle        90;
+
+    // Antall bufferceller der lagene avsluttes
+    nBufferCellsNoExtrude     0;
+
+    // Maks antall iterasjoner for lagtillegg. Avslutter når dette nås, i
+    // verste fall med et ugyldig nett.
+    nLayerIter                50;
+
+    // Etter så mange iterasjoner brukes de slakkere kvalitetskravene i
+    // meshQualityControls::relaxed, slik at lagene ikke fjernes i hjørner
+    // bare fordi cellene der blir litt skjeve.
+    nRelaxedIter              20;
+}
+
+
+// Krav til nettkvalitet. Brukes i alle steg som kan angres: bryter en celle
+// kravene, rulles forskyvningen tilbake lokalt.
+meshQualityControls
+{
+    // Maks ikke-ortogonalitet (grader). 180 slår av sjekken.
+    maxNonOrtho          65;
+
+    // Maks skjevhet for flater på randen og inne i nettet
+    maxBoundarySkewness  20;
+    maxInternalSkewness  4;
+
+    // Maks konkavitet i en flate (grader)
+    maxConcave           80;
+
+    // Minste cellevolum (m^3)
+    minVol               1e-13;
+
+    // Minste tetraederkvalitet. Svært lav verdi = sjekken er i praksis av.
+    minTetQuality        1e-30;
+
+    // Minste flateareal. -1 slår av sjekken.
+    minArea              -1;
+
+    // Minste vridning av flater (1 = plan flate)
+    minTwist             0.05;
+
+    // Minste normaliserte determinant for cellen (1 = heksaeder)
+    minDeterminant       0.001;
+
+    // Minste vektfaktor for interpolasjon over en flate (0.5 = jevn)
+    minFaceWeight        0.05;
+
+    // Minste volumforhold mellom naboceller (1 = like store)
+    minVolRatio          0.01;
+
+    // Minste vridning per trekant. -1 slår av sjekken.
+    minTriangleTwist     -1;
+
+    // Avansert
+    // Antall iterasjoner for å fordele feil
+    nSmoothScale         4;
+
+    // Hvor mye forskyvningen skaleres ned i punkter som bryter kravene
+    errorReduction       0.75;
+
+    // Slakkere krav som bare brukes for grenselagene, etter nRelaxedIter
+    relaxed
+    {
+        maxNonOrtho      75;
+    }
+}
+
+
+// Mengde utskrift i terminalen (0 = vanlig)
+debug 0;
+
+// Toleranse for sammenslåing av punkter, som brøkdel av bounding box til
+// bakgrunnsnettet
+mergeTolerance 1e-6;
+
+// ************************************************************************* //
